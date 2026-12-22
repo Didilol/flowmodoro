@@ -14,12 +14,17 @@
         <h1 id="today" data-tauri-drag-region></h1>
       </div>
       <div class="row">
-        <button class="btn" type="button" data-act="sounds">Sons <span class="key" id="soundKeys"></span></button>
+        <button class="btn" type="button" data-act="sounds" title="Abre o myNoise no navegador">Sons <span class="key" id="soundKeys"></span></button>
         <button class="btn quiet" type="button" data-act="close">Fechar <span class="key">Esc</span></button>
       </div>
+      <nav class="tabs" role="tablist" aria-label="Seções">
+        <button class="tab" type="button" role="tab" data-tab="hoje" aria-selected="true">Hoje</button>
+        <button class="tab" type="button" role="tab" data-tab="rotina" aria-selected="false">Rotina</button>
+        <button class="tab" type="button" role="tab" data-tab="semanas" aria-selected="false">Semanas</button>
+      </nav>
     </header>
 
-    <main class="home-grid">
+    <main class="home-grid" data-page="hoje">
       <section class="panel now" id="now" aria-label="Agora"></section>
 
       <section class="panel done" aria-labelledby="doneTitle">
@@ -36,17 +41,90 @@
 
       <section class="panel plan" aria-labelledby="planTitle">
         <div class="panel-head">
-          <h2 id="planTitle">Pra hoje <span class="opt">opcional</span></h2>
+          <h2 id="planTitle">Pra hoje</h2>
           <span class="count" id="planCount"></span>
         </div>
-        <input class="field sm" id="planInput" autocomplete="off" spellcheck="false" placeholder="Tem algo em mente? Anote e Enter" />
-        <ul class="plan-list" id="planList"></ul>
+        <div class="plan-body" id="planBody"></div>
+        <div class="add">
+          <input class="field sm" id="planInput" autocomplete="off" spellcheck="false" placeholder="Tem algo em mente? Anote e Enter" />
+          <div class="seg" role="group" aria-label="Pra quando">
+            <button class="seg-btn" type="button" data-act="addDay" data-day="0" aria-pressed="true">Hoje</button>
+            <button class="seg-btn" type="button" data-act="addDay" data-day="1" aria-pressed="false">Amanhã</button>
+            <button class="seg-btn" type="button" data-act="addDay" data-day="other" aria-pressed="false">Outro dia</button>
+          </div>
+          <input class="field sm" type="date" id="planDate" aria-label="Pra quando?" hidden />
+        </div>
+        <details class="upcoming" id="upcoming" hidden>
+          <summary id="upcomingTitle"></summary>
+          <ul class="plan-list" id="upcomingList"></ul>
+        </details>
       </section>
 
       <details class="panel drawer" id="drawerPanel">
         <summary><h2 id="drawerTitle">Gaveta</h2></summary>
         <ul class="plan-list" id="drawerList"></ul>
       </details>
+    </main>
+
+    <main class="page" data-page="rotina" hidden>
+      <section class="panel">
+        <div class="panel-head">
+          <div class="head-text">
+            <h2>Sua rotina</h2>
+            <p class="sub">O que se repete na sua semana. Começa pequena e cresce quando firma.</p>
+          </div>
+          <span class="count" id="slots"></span>
+        </div>
+        <div class="row"><button class="btn primary" type="button" data-act="wizard">+ Pôr na rotina</button></div>
+        <div id="routineList"></div>
+      </section>
+
+      <section class="panel" id="waitingPanel" hidden>
+        <h2>Esperando vaga</h2>
+        <ul class="plan-list" id="waitingList"></ul>
+      </section>
+
+      <section class="panel">
+        <h2>Quando começa cada momento?</h2>
+        <p class="sub">Os lembretes chegam nesses horários.</p>
+        <div class="starts">
+          <label>Manhã <input class="field sm" type="time" data-start="0" /></label>
+          <label>Tarde <input class="field sm" type="time" data-start="1" /></label>
+          <label>Noite <input class="field sm" type="time" data-start="2" /></label>
+        </div>
+        <button class="switch" type="button" role="switch" data-act="reminders" id="remSwitch" aria-checked="true">
+          <span class="switch-track"><span class="switch-knob"></span></span>
+          <span id="remLabel">Lembretes da rotina: ligados</span>
+        </button>
+        <p class="sub" id="reviewLine"></p>
+      </section>
+    </main>
+
+    <main class="page" data-page="semanas" hidden>
+      <div class="panel-head week-head">
+        <h2 id="weekTitle"></h2>
+        <div class="daynav">
+          <button class="btn icon" type="button" data-act="prevWeek" aria-label="Semana anterior">‹</button>
+          <button class="btn icon" type="button" data-act="nextWeek" id="nextWeek" aria-label="Próxima semana">›</button>
+        </div>
+      </div>
+      <p class="trend" id="weekTrend"></p>
+      <section class="panel" aria-labelledby="weekRoutine">
+        <h2 id="weekRoutine">Rotina</h2>
+        <div id="weekRows"></div>
+      </section>
+      <div class="week-cards">
+        <section class="panel">
+          <h2>Foco</h2>
+          <p class="big-num" id="weekFocus"></p>
+          <p class="sub" id="weekFocusPrev"></p>
+        </section>
+        <section class="panel">
+          <h2>Tarefas</h2>
+          <p class="big-num" id="weekTasks"></p>
+          <p class="sub" id="weekTasksPrev"></p>
+        </section>
+      </div>
     </main>
   </body>
 </html>

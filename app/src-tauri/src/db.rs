@@ -50,7 +50,31 @@ CREATE TABLE IF NOT EXISTS plan (
   text TEXT NOT NULL,
   created_at INTEGER NOT NULL,
   resolved_at INTEGER,
-  outcome TEXT           -- comecou | removido
+  outcome TEXT,          -- comecou | removido | feito | soltou
+  day TEXT,              -- local date it's meant for, YYYY-MM-DD
+  postponed INTEGER NOT NULL DEFAULT 0,
+  first_step TEXT
+);
+-- What repeats during the week. Unmarked days don't pile up: they only show in Semanas.
+CREATE TABLE IF NOT EXISTS routine (
+  id INTEGER PRIMARY KEY,
+  text TEXT NOT NULL,
+  moment TEXT NOT NULL,  -- manha | tarde | noite | qualquer
+  days INTEGER NOT NULL, -- weekdays as bits: 1 = domingo, 2 = segunda … 64 = sábado
+  at_min INTEGER,        -- optional time of day, in minutes
+  first_step TEXT,
+  waiting INTEGER NOT NULL DEFAULT 0, -- 1 = esperando vaga
+  created_at INTEGER NOT NULL,
+  rooted_at INTEGER,
+  removed_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS routine_log (
+  routine_id INTEGER NOT NULL REFERENCES routine(id),
+  day TEXT NOT NULL,     -- local date, YYYY-MM-DD
+  status TEXT NOT NULL,  -- feito | hoje_nao
+  session_id INTEGER,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (routine_id, day)
 );
 -- Live state ('state') and small settings, one JSON or text value per key.
 CREATE TABLE IF NOT EXISTS snapshot (
@@ -67,13 +91,30 @@ pub struct Thought {
     pub created_at: u64,
 }
 
-/// An item on the "pra hoje" list. It stays until started or removed.
+/// A task with a day. It stays until started, done, dropped or removed; a day that passes
+/// without it asks where it goes next (see routine.rs).
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanItem {
     pub id: i64,
     pub text: String,
     pub created_at: u64,
+    pub day: String,
+    pub postponed: i64,
+    pub first_step: Option<String>,
+}
+
+const PLAN_COLUMNS: &str = "id, text, created_at, day, postponed, first_step";
+
+fn plan_row(r: &rusqlite::Row) -> rusqlite::Result<PlanItem> {
+    Ok(PlanItem {
+        id: r.get(0)?,
+        text: r.get(1)?,
+        created_at: r.get::<_, i64>(2)? as u64,
+        day: r.get(3)?,
+        postponed: r.get(4)?,
+        first_step: r.get(5)?,
+    })
 }
 
 /// A task finished in the requested time range, with how long each step took.
@@ -111,18 +152,29 @@ pub struct DaySummary {
 pub struct Db(Mutex<Connection>);
 
 /// Logging must never take the app down; report and carry on.
-fn warn<T>(result: rusqlite::Result<T>) -> Option<T> {
+pub(crate) fn warn<T>(result: rusqlite::Result<T>) -> Option<T> {
     result.map_err(|e| eprintln!("[db] {e}")).ok()
 }
 
 impl Db {
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
         let conn = Connection::open(path)?;
+        // Lists made before tasks had a day: their items are for today.
+        let old_plan = conn.prepare("SELECT 1 FROM pragma_table_info('plan')")?.exists([])?
+            && !conn.prepare("SELECT 1 FROM pragma_table_info('plan') WHERE name = 'day'")?.exists([])?;
+        if old_plan {
+            conn.execute_batch(
+                "ALTER TABLE plan ADD COLUMN day TEXT;
+                 ALTER TABLE plan ADD COLUMN postponed INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE plan ADD COLUMN first_step TEXT;",
+            )?;
+        }
         conn.execute_batch(SCHEMA)?;
+        conn.execute("UPDATE plan SET day = ?1 WHERE day IS NULL", [crate::routine::ymd(crate::routine::today())])?;
         Ok(Self(Mutex::new(conn)))
     }
 
-    fn conn(&self) -> MutexGuard<'_, Connection> {
+    pub(crate) fn conn(&self) -> MutexGuard<'_, Connection> {
         self.0.lock().unwrap()
     }
 
@@ -215,27 +267,61 @@ impl Db {
         text
     }
 
-    pub fn add_plan(&self, text: &str) -> PlanItem {
+    pub fn add_plan(&self, text: &str, day: &str) -> PlanItem {
         let created_at = now_ms();
         let c = self.conn();
         warn(c.execute(
-            "INSERT INTO plan (text, created_at) VALUES (?1, ?2)",
-            params![text, created_at as i64],
+            "INSERT INTO plan (text, created_at, day) VALUES (?1, ?2, ?3)",
+            params![text, created_at as i64, day],
         ));
-        PlanItem { id: c.last_insert_rowid(), text: text.to_string(), created_at }
+        PlanItem {
+            id: c.last_insert_rowid(),
+            text: text.to_string(),
+            created_at,
+            day: day.to_string(),
+            postponed: 0,
+            first_step: None,
+        }
     }
 
+    /// Every task not yet started, done or let go, by day.
     pub fn open_plan(&self) -> Vec<PlanItem> {
         let c = self.conn();
-        let Some(mut stmt) = warn(c.prepare(
-            "SELECT id, text, created_at FROM plan WHERE resolved_at IS NULL ORDER BY created_at",
-        )) else {
+        let Some(mut stmt) = warn(c.prepare(&format!(
+            "SELECT {PLAN_COLUMNS} FROM plan WHERE resolved_at IS NULL ORDER BY day, created_at"
+        ))) else {
             return Vec::new();
         };
-        let rows = stmt.query_map([], |r| {
-            Ok(PlanItem { id: r.get(0)?, text: r.get(1)?, created_at: r.get::<_, i64>(2)? as u64 })
-        });
+        let rows = stmt.query_map([], plan_row);
         warn(rows).map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
+    }
+
+    pub fn plan_item(&self, id: i64) -> Option<PlanItem> {
+        warn(
+            self.conn()
+                .query_row(
+                    &format!("SELECT {PLAN_COLUMNS} FROM plan WHERE id = ?1 AND resolved_at IS NULL"),
+                    [id],
+                    plan_row,
+                )
+                .optional(),
+        )
+        .flatten()
+    }
+
+    /// Moving it later counts as putting it off; pulling it earlier doesn't.
+    pub fn set_plan_day(&self, id: i64, day: &str) -> bool {
+        let Some(item) = self.plan_item(id) else { return false };
+        let later = day > item.day.as_str();
+        warn(self.conn().execute(
+            "UPDATE plan SET day = ?1, postponed = postponed + ?2 WHERE id = ?3",
+            params![day, later as i64, id],
+        ));
+        later
+    }
+
+    pub fn set_plan_first_step(&self, id: i64, step: &str) {
+        warn(self.conn().execute("UPDATE plan SET first_step = ?1 WHERE id = ?2", params![step, id]));
     }
 
     pub fn plan_text(&self, id: i64) -> Option<String> {

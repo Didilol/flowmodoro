@@ -5,6 +5,7 @@
 # The installers are signed for the auto-updater with the secrets
 # TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD, and the
 # Windows entry is merged into the release's latest.json (the Mac build adds its own).
+# It also packs the Microsoft Store MSIX (artifact Focora-msstore), uploaded by hand in Partner Center.
 name: Windows
 
 on:
@@ -46,6 +47,37 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+
+      # The same Focora.exe, packed as an MSIX for the Microsoft Store. It goes out unsigned:
+      # the Store signs it after certification. Kept only as an artifact, to upload in Partner Center.
+      - name: Pacote da Microsoft Store (MSIX)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $makeappx = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\makeappx.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $makeappx) { throw "makeappx.exe não encontrado no Windows SDK" }
+          $version = (Get-Content src-tauri\tauri.conf.json -Raw | ConvertFrom-Json).version + ".0"
+          $pkg = "msix-build\pkg"
+          New-Item -ItemType Directory -Force "$pkg\Assets" | Out-Null
+          Copy-Item src-tauri\target\release\flowmodoro.exe "$pkg\Focora.exe"
+          foreach ($icon in "StoreLogo", "Square44x44Logo", "Square71x71Logo", "Square150x150Logo") {
+            Copy-Item "src-tauri\icons\$icon.png" "$pkg\Assets\"
+          }
+          (Get-Content msix\AppxManifest.xml -Raw).Replace("__VERSION__", $version) |
+            Set-Content "$pkg\AppxManifest.xml" -Encoding utf8
+          & $makeappx.FullName pack /d $pkg /p "msix-build\Focora_${version}_x64.msix" /o
+          if ($LASTEXITCODE -ne 0) { throw "makeappx falhou" }
+          $identity = ([xml](Get-Content "$pkg\AppxManifest.xml")).Package.Identity
+          if ($identity.Name -like "*Teste*") {
+            Write-Host "::warning::O MSIX ainda usa a identidade de teste. Copie Name e Publisher do Partner Center para app/msix/AppxManifest.xml antes de enviar à loja."
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Focora-msstore
+          path: app/msix-build/*.msix
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
         with:

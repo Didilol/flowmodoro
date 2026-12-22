@@ -77,7 +77,7 @@ A partir da versão 0.2.0, o Focora **se atualiza sozinho**. Ele baixa a versão
   - Mac: `~/Library/Application Support/com.flowmodoro.app`
   - Windows: `%APPDATA%\com.flowmodoro.app`
 - **O código está à vista.** Qualquer pessoa pode ler este repositório e conferir que o app não tem nada malicioso.
-- **Quando o app usa a internet:** só na janela **Sons** (carrega o [myNoise](https://mynoise.net) e uma fonte do Google Fonts para o visual) e para **procurar atualizações** em `github.com/Didilol/flowmodoro/releases`. Nada sobre você ou suas tarefas é enviado.
+- **Quando o app usa a internet:** só para **procurar atualizações** em `github.com/Didilol/flowmodoro/releases`. Nada sobre você ou suas tarefas é enviado. O menu **Sons** apenas abre o [myNoise](https://mynoise.net) no seu navegador, como um link.
 
 ## Atalhos
 
@@ -88,7 +88,7 @@ A partir da versão 0.2.0, o Focora **se atualiza sozinho**. Ele baixa a versão
 | Cabeça cheia | ⌥ D | Ctrl Alt D |
 | Pausar / continuar | ⌥ P | Ctrl Alt P |
 | Visão geral do dia | ⌥ H | Ctrl Alt H |
-| Sons (myNoise) | ⌥ S | Ctrl Alt S |
+| Sons (abre o myNoise no navegador) | ⌥ S | Ctrl Alt S |
 
 ## Desenvolvimento
 
@@ -115,6 +115,7 @@ Precisa de Node e Rust ([rustup](https://rustup.rs)). Pastas:
    O `CI=true` pula a etapa em que o Finder arruma a janela do `.dmg`, que pode travar esperando permissão.
 3. Crie a release com o `.dmg`, o `Focora.app.tar.gz` e um `latest.json` com a entrada `darwin-aarch64`.
 4. **Windows:** envie a tag (`git push origin vX.Y.Z`) ou rode *Actions → Windows → Run workflow*. O workflow anexa os instaladores e acrescenta a entrada `windows-x86_64` ao `latest.json`. Ele usa os secrets `TAURI_SIGNING_PRIVATE_KEY` e `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+5. **Microsoft Store:** o mesmo workflow gera o pacote `.msix` (artifact `Focora-msstore`) a partir de `app/msix/AppxManifest.xml`. O pacote vai sem assinatura, porque a loja assina depois de aprovar. Para conferir antes de enviar, rode *Actions → Teste no Windows* com `pacote: loja` e o número da execução. Depois, envie o `.msix` no Partner Center. A cópia da loja não usa o atualizador do app, porque quem a atualiza é a própria loja.
 
 ## Sugestões
 

@@ -199,6 +199,12 @@ listen("nudge", () => {
   if (mode === "dot") peek();
   replay(compact ? dial : bar, "nudge");
 });
+// At launch with a task waiting, the logo flies down from the box: the bar rises to meet it.
+listen("arrive", () => {
+  if (mode === "dot") peek();
+  replay(compact ? dial : bar, "arrive");
+  mascot.play("look");
+});
 invoke<StateView>("get_state").then(apply);
 
 // ---------- buttons ----------

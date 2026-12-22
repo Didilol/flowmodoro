@@ -73,6 +73,15 @@ mod imp {
         }
     }
 
+    /// Resizes and centers in one go. Tauri's set_size lands asynchronously on macOS, so a
+    /// center() right after it would still measure the old size.
+    pub fn resize_centered(window: &WebviewWindow, width: f64, height: f64) {
+        let Ok(ptr) = window.ns_window() else { return };
+        let ns_window: &NSWindow = unsafe { &*(ptr as *const NSWindow) };
+        ns_window.setContentSize(objc2_foundation::NSSize::new(width, height));
+        ns_window.center();
+    }
+
     /// Lets the window appear on every Space, including over full-screen apps.
     pub fn float_everywhere(window: &WebviewWindow) {
         let Ok(ptr) = window.ns_window() else { return };
@@ -95,6 +104,12 @@ mod imp {
     pub fn restore_frontmost() {}
     pub fn activate_self() {}
     pub fn float_everywhere(_window: &WebviewWindow) {}
+
+    /// Here set_size takes effect at once, so center() measures the new size.
+    pub fn resize_centered(window: &WebviewWindow, width: f64, height: f64) {
+        let _ = window.set_size(tauri::LogicalSize::new(width, height));
+        let _ = window.center();
+    }
 }
 
-pub use imp::{activate_self, float_everywhere, remember_frontmost, restore_frontmost};
+pub use imp::{activate_self, float_everywhere, remember_frontmost, resize_centered, restore_frontmost};

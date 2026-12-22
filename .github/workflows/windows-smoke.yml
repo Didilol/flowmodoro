@@ -1,11 +1,17 @@
-# Smoke test on a clean Windows machine: installs the published installer, opens the app,
-# types a task and a first step like a person would, restarts it and checks the task came back.
+# Smoke test on a clean Windows machine: installs the app, opens it, types a task and a
+# first step like a person would, restarts it and checks the task came back.
+# Tests either the site installer (-setup.exe) or the Microsoft Store package (MSIX).
 # Screenshots of each stage are saved as the "telas-windows" artifact.
 name: Teste no Windows
 
 on:
   workflow_dispatch:
     inputs:
+      pacote:
+        description: "O que testar: o instalador do site ou o pacote da Microsoft Store (este exige o número de uma execução do workflow Windows)."
+        type: choice
+        options: [instalador, loja]
+        default: instalador
       tag:
         description: "Release a testar (ex.: v0.2.0). Vazio: a mais recente."
         required: false
@@ -20,6 +26,8 @@ permissions:
 jobs:
   smoke:
     runs-on: windows-latest
+    env:
+      PACOTE: ${{ inputs.pacote }}
     steps:
       - name: Baixar o instalador
         shell: bash
@@ -28,7 +36,10 @@ jobs:
           TAG: ${{ inputs.tag }}
           RUN_ID: ${{ inputs.run_id }}
         run: |
-          if [ -n "$RUN_ID" ]; then
+          if [ "$PACOTE" = "loja" ]; then
+            [ -n "$RUN_ID" ] || { echo "::error::Para testar o pacote da loja, informe o número de uma execução do workflow Windows."; exit 1; }
+            gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n Focora-msstore -D installer
+          elif [ -n "$RUN_ID" ]; then
             gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" -n Focora-windows -D build
             mkdir -p installer && find build -name "*-setup.exe" -exec cp {} installer/ \;
           else
@@ -92,20 +103,57 @@ jobs:
           Write-Host "WebView2: $(if ($wv) { $wv.pv } else { 'NÃO INSTALADO' })"
           Write-Host "Tela: $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds)"
 
-          $setup = Get-ChildItem installer\*-setup.exe | Select-Object -First 1
-          Write-Host "Instalando $($setup.Name)"
-          Start-Process $setup.FullName -ArgumentList "/S" -Wait
-          $installDir = "$env:LOCALAPPDATA\Focora"
-          $exe = Get-ChildItem $installDir -Filter *.exe | Where-Object { $_.Name -notlike "uninstall*" } | Select-Object -First 1
-          if (-not $exe) { throw "app não encontrado em $installDir" }
-          Write-Host "Instalado em $($exe.FullName)"
+          if ($env:PACOTE -eq "loja") {
+            $msix = Get-ChildItem installer\*.msix | Select-Object -First 1
+            if (-not $msix) { throw "nenhum .msix no artifact Focora-msstore" }
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $zip = [System.IO.Compression.ZipFile]::OpenRead($msix.FullName)
+            $reader = New-Object System.IO.StreamReader($zip.GetEntry("AppxManifest.xml").Open())
+            $identity = ([xml]$reader.ReadToEnd()).Package.Identity
+            $reader.Close(); $zip.Dispose()
+            Write-Host "Pacote $($msix.Name): $($identity.Name), $($identity.Publisher), versão $($identity.Version)"
+
+            # The Store signs the real package. Here a throwaway certificate with the same Publisher stands in.
+            $cert = New-SelfSignedCertificate -Type Custom -Subject $identity.Publisher -KeyUsage DigitalSignature `
+              -CertStoreLocation Cert:\CurrentUser\My -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3", "2.5.29.19={text}")
+            Export-Certificate -Cert $cert -FilePath teste.cer | Out-Null
+            Import-Certificate -FilePath teste.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" |
+              Sort-Object FullName -Descending | Select-Object -First 1
+            & $signtool.FullName sign /fd SHA256 /sha1 $cert.Thumbprint $msix.FullName
+            if ($LASTEXITCODE -ne 0) { throw "não deu para assinar o pacote de teste" }
+            New-Item -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Appx" -Force | Out-Null
+            Set-ItemProperty "HKLM:\SOFTWARE\Policies\Microsoft\Windows\Appx" AllowAllTrustedApps 1 -Type DWord
+
+            Write-Host "Instalando $($msix.Name)"
+            Add-AppxPackage $msix.FullName
+            $package = Get-AppxPackage -Name $identity.Name
+            if (-not $package) { throw "o pacote não aparece como instalado" }
+            $installDir = $package.InstallLocation
+            $family = $package.PackageFamilyName
+            # Like clicking it in the Start menu: only this way the app runs with its package identity.
+            $launch = { Start-Process explorer.exe -ArgumentList "shell:AppsFolder\$family!Focora" }
+            # Windows keeps a packaged app's new files in its own folder and shows them in %APPDATA%.
+            $dataDirs = @("$env:LOCALAPPDATA\Packages\$family\LocalCache\Roaming\com.flowmodoro.app", "$env:APPDATA\com.flowmodoro.app")
+          } else {
+            $setup = Get-ChildItem installer\*-setup.exe | Select-Object -First 1
+            Write-Host "Instalando $($setup.Name)"
+            Start-Process $setup.FullName -ArgumentList "/S" -Wait
+            $installDir = "$env:LOCALAPPDATA\Focora"
+            $exe = Get-ChildItem $installDir -Filter *.exe | Where-Object { $_.Name -notlike "uninstall*" } | Select-Object -First 1
+            if (-not $exe) { throw "app não encontrado em $installDir" }
+            # Through Explorer, like a double-click.
+            $launch = { Start-Process explorer.exe -ArgumentList "`"$($exe.FullName)`"" }
+            $dataDirs = @("$env:APPDATA\com.flowmodoro.app")
+          }
+          Write-Host "Instalado em $installDir"
 
           # Clear the runner's console off the screen so the screenshots show the app.
           (New-Object -ComObject Shell.Application).MinimizeAll()
           Start-Sleep 2
 
-          # 1. First launch through Explorer, like a double-click: the box should open on its own.
-          Start-Process explorer.exe -ArgumentList "`"$($exe.FullName)`""
+          # 1. First launch: the box should open on its own.
+          & $launch
           Start-Sleep 15
           $p = Get-Process | Where-Object { $_.Path -like "$installDir*" } | Select-Object -First 1
           if (-not $p) { throw "o app não abriu (ou fechou sozinho)" }
@@ -136,13 +184,13 @@ jobs:
           Report "Janelas depois de começar a tarefa"
           if ($p.HasExited) { throw "o app fechou depois de começar a tarefa" }
 
-          # 3. The data lives in %APPDATA% and the task is in it.
+          # 3. The data lives in %APPDATA% (for the Store package, in its own folder) and the task is in it.
           Start-Sleep 16   # the app saves its state every 15 s
-          $db = "$env:APPDATA\com.flowmodoro.app\flowmodoro.db"
-          if (-not (Test-Path $db)) { throw "banco de dados não criado em $db" }
+          $db = $dataDirs | ForEach-Object { "$_\flowmodoro.db" } | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $db) { throw "banco de dados não criado em: $($dataDirs -join ', ')" }
           # The app keeps the database open (and recent writes may still sit in the -wal file).
           $text = ""
-          foreach ($f in @($db, "$db-wal")) {
+          foreach ($f in ($dataDirs | ForEach-Object { "$_\flowmodoro.db"; "$_\flowmodoro.db-wal" })) {
             if (Test-Path $f) {
               $fs = [System.IO.File]::Open($f, "Open", "Read", "ReadWrite")
               $ms = New-Object System.IO.MemoryStream; $fs.CopyTo($ms); $fs.Close()
@@ -156,10 +204,10 @@ jobs:
           # 4. Restart: the task should come back on the bar.
           Get-Process | Where-Object { $_.Path -like "$installDir*" } | Stop-Process -Force
           Start-Sleep 3
-          $p = Start-Process $exe.FullName -PassThru
+          & $launch
           Start-Sleep 15
           Shot "4-reaberto"
-          if ($p.HasExited) { throw "o app não reabriu" }
+          if (-not (Get-Process | Where-Object { $_.Path -like "$installDir*" })) { throw "o app não reabriu" }
           Report "Janelas depois de reabrir"
           Write-Host "OK: instalou, abriu, a caixa apareceu, a tarefa foi digitada, salva e voltou ao reabrir."
 

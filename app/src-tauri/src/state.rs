@@ -93,6 +93,9 @@ pub struct Task {
     /// Paused on purpose (⏸ on the bar). Stays paused across restarts.
     #[serde(default)]
     pub paused: bool,
+    /// The routine item it was started from; finishing it marks that item done for today.
+    #[serde(default)]
+    pub routine_id: Option<i64>,
 }
 
 impl Task {
@@ -135,6 +138,7 @@ impl Task {
             has_queue: !self.queue.is_empty(),
             elapsed_ms: self.elapsed(),
             paused: self.paused,
+            routine_id: self.routine_id,
         }
     }
 }
@@ -181,6 +185,7 @@ pub struct TaskView {
     pub has_queue: bool,
     pub elapsed_ms: u64,
     pub paused: bool,
+    pub routine_id: Option<i64>,
 }
 
 #[derive(Clone, Serialize)]

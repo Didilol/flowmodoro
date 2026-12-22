@@ -1,6 +1,8 @@
 mod commands;
 mod db;
 mod focus;
+mod reminders;
+mod routine;
 mod sound;
 mod state;
 mod update;
@@ -18,10 +20,11 @@ use tauri::{
 use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut, ShortcutState};
 
 use commands::{
-    AppState, BarSolid, PEEK_CHOICES, Settings, TIMER_MODES, box_visible, close_box, commit, open_box, show_home,
-    state_view,
+    AppState, BarSolid, LaunchSplash, PEEK_CHOICES, Settings, TIMER_MODES, box_visible, close_box, commit, open_box,
+    show_home, state_view,
 };
 use db::Db;
+use reminders::{Deferred, RemindersCheck};
 use state::{Core, Snapshot};
 
 const BAR_W: f64 = 440.0;
@@ -40,9 +43,9 @@ const SOUND_LABEL: &str = "Sons (⌥ S)";
 #[cfg(not(target_os = "macos"))]
 const SOUND_LABEL: &str = "Sons (Ctrl Alt S)";
 #[cfg(target_os = "macos")]
-const HOME_LABEL: &str = "Visão geral do dia (⌥ H)";
+const HOME_LABEL: &str = "Visão geral (⌥ H)";
 #[cfg(not(target_os = "macos"))]
-const HOME_LABEL: &str = "Visão geral do dia (Ctrl Alt H)";
+const HOME_LABEL: &str = "Visão geral (Ctrl Alt H)";
 
 fn place_bar(bar: &WebviewWindow) {
     let Ok(Some(monitor)) = bar.primary_monitor() else { return };
@@ -75,6 +78,42 @@ fn on_open_shortcut(app: &AppHandle) {
     let view = state_view(&core, &app.state::<Db>());
     drop(core);
     open_box(app, "intent", view);
+}
+
+/// The app's icon clicked while it's already running (Dock, Finder, Start menu): answer at
+/// once, like the shortcut, without the launch animation and without closing an open box.
+fn on_reopen(app: &AppHandle) {
+    if app.state::<LaunchSplash>().0.load(Ordering::Relaxed) {
+        return; // still launching: the splash is about to show
+    }
+    if box_visible(app) {
+        if let Some(w) = app.get_webview_window("entry") {
+            focus::activate_self();
+            let _ = w.set_focus();
+        }
+        return;
+    }
+    on_open_shortcut(app);
+}
+
+/// If the box page never asks for the launch animation, show the app the plain way.
+fn launch_fallback(app: AppHandle) {
+    thread::spawn(move || {
+        thread::sleep(Duration::from_secs(5));
+        if app.state::<LaunchSplash>().0.swap(false, Ordering::Relaxed) {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let st = handle.state::<AppState>();
+                let core = st.0.lock().unwrap();
+                commit(&handle, &core, &handle.state::<Db>());
+                if core.task.is_none() {
+                    let view = state_view(&core, &handle.state::<Db>());
+                    drop(core);
+                    open_box(&handle, "intent", view);
+                }
+            });
+        }
+    });
 }
 
 const HOVER_FAST_MS: u64 = 40;
@@ -160,6 +199,33 @@ fn on_task_shortcut(app: &AppHandle, mode: &str) {
     open_box(app, mode, view);
 }
 
+/// Development only, for looking at screens while the installed app holds the shortcuts:
+/// FOCORA_DEV=hoje,rotina,semanas,review skips the launch card and shows each one in turn,
+/// a few seconds apart.
+#[cfg(debug_assertions)]
+fn dev_open(app: AppHandle) {
+    let Ok(list) = std::env::var("FOCORA_DEV") else { return };
+    app.state::<LaunchSplash>().0.store(false, Ordering::Relaxed);
+    thread::spawn(move || {
+        thread::sleep(Duration::from_secs(3));
+        for what in list.split(',').map(str::to_string) {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || match what.as_str() {
+                "review" => routine::open_review(&handle),
+                "intent" => on_open_shortcut(&handle),
+                tab => {
+                    show_home(&handle);
+                    if let Some(w) = handle.get_webview_window("home") {
+                        let js = format!("document.querySelector('[data-tab={tab}]')?.click()");
+                        let _ = w.eval(&js);
+                    }
+                }
+            });
+            thread::sleep(Duration::from_secs(4));
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // ⌥ on macOS. On Windows Alt+Space opens the window menu and Alt+letter drives app
@@ -193,16 +259,26 @@ pub fn run() {
             } else if shortcut == &home {
                 on_home_shortcut(app);
             } else if shortcut == &sounds {
-                sound::toggle(app);
+                sound::open_last(app);
             } else if shortcut == &pause {
                 commands::toggle_pause(app.clone(), app.state(), app.state());
             }
         })
         .build();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Windows would start a second copy on top of the first; this hands the click to the
+    // running one instead. (macOS never starts a second copy: it sends Reopen, below.)
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || on_reopen(&handle));
+    }));
+    builder
         .plugin(shortcuts)
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
             commands::show_box,
@@ -232,6 +308,33 @@ pub fn run() {
             commands::open_sounds,
             commands::set_bar_solid,
             commands::get_settings,
+            commands::claim_splash,
+            commands::splash_fit,
+            commands::splash_done,
+            routine::intent_check,
+            routine::routine_suggest,
+            routine::routine_state,
+            routine::week_view,
+            routine::review_data,
+            routine::routine_mark,
+            routine::routine_unmark,
+            routine::start_routine,
+            routine::routine_add,
+            routine::routine_update,
+            routine::routine_remove,
+            routine::routine_activate,
+            routine::slots_unlimited,
+            routine::routine_settings,
+            routine::routine_wizard,
+            routine::routine_adjust,
+            routine::done_extras,
+            routine::seed_later,
+            routine::root_seen,
+            routine::plan_to_day,
+            routine::plan_first_step,
+            routine::plan_done,
+            routine::plan_drop,
+            routine::plan_conversation,
         ])
         .setup(|app| {
             // No Dock icon: the app lives in the bar, the tray and behind the shortcut.
@@ -249,7 +352,9 @@ pub fn run() {
             }
             app.manage(db);
             app.manage(AppState(Mutex::new(core)));
+            app.manage(LaunchSplash(AtomicBool::new(true)));
             app.manage(BarSolid::default());
+            app.manage(Deferred::default());
 
             let bar = WebviewWindowBuilder::new(app, "bar", WebviewUrl::App("index.html".into()))
                 .title("Focora")
@@ -309,7 +414,19 @@ pub fn run() {
 
             let open_item = MenuItem::with_id(app, "open", OPEN_LABEL, true, None::<&str>)?;
             let home_item = MenuItem::with_id(app, "home", HOME_LABEL, true, None::<&str>)?;
-            let sound_item = MenuItem::with_id(app, "sound", SOUND_LABEL, true, None::<&str>)?;
+            // Plain links: each one opens in the browser. No check mark, so nothing looks
+            // like it's playing inside the app.
+            let sound_items = sound::SOUNDS
+                .iter()
+                .map(|(label, page)| MenuItem::with_id(app, format!("sound:{page}"), *label, true, None::<&str>))
+                .collect::<tauri::Result<Vec<_>>>()?;
+            let sound_home = MenuItem::with_id(app, "sound-home", "Mais sons no myNoise", true, None::<&str>)?;
+            let sound_separator = PredefinedMenuItem::separator(app)?;
+            let mut sound_entries: Vec<&dyn tauri::menu::IsMenuItem<_>> = Vec::new();
+            sound_entries.extend(sound_items.iter().map(|i| i as &dyn tauri::menu::IsMenuItem<_>));
+            sound_entries.push(&sound_separator);
+            sound_entries.push(&sound_home);
+            let sound_menu = Submenu::with_items(app, SOUND_LABEL, true, &sound_entries)?;
             let settings = Settings::load(&app.state::<Db>());
             let mascot_item = CheckMenuItem::with_id(app, "mascot", "Mascote", true, settings.mascot, None::<&str>)?;
             // Picked like radio buttons: one checked per group, kept in sync by hand below.
@@ -332,9 +449,25 @@ pub fn run() {
             timer_entries.push(&separator);
             timer_entries.extend(peek_items.iter().map(|i| i as &dyn tauri::menu::IsMenuItem<_>));
             let timer_menu = Submenu::with_items(app, "Timer", true, &timer_entries)?;
+            let reminders_on = routine::reminders_on(&app.state::<Db>());
+            let reminders_item =
+                CheckMenuItem::with_id(app, "reminders", "Lembretes da rotina", true, reminders_on, None::<&str>)?;
+            app.manage(RemindersCheck(reminders_item.clone()));
+            let review_item = MenuItem::with_id(app, "review", "Revisão da semana", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Sair do Focora", true, None::<&str>)?;
-            let menu =
-                Menu::with_items(app, &[&open_item, &home_item, &sound_item, &mascot_item, &timer_menu, &quit_item])?;
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &open_item,
+                    &home_item,
+                    &review_item,
+                    &sound_menu,
+                    &mascot_item,
+                    &reminders_item,
+                    &timer_menu,
+                    &quit_item,
+                ],
+            )?;
             let mut tray = TrayIconBuilder::new()
                 .tooltip("Focora")
                 .menu(&menu)
@@ -345,6 +478,14 @@ pub fn run() {
                         let on = mascot_item.is_checked().unwrap_or(true);
                         commands::save_setting(app, "mascot", if on { "on" } else { "off" });
                     }
+                    "reminders" => {
+                        let on = app.state::<RemindersCheck>().0.is_checked().unwrap_or(true);
+                        routine::set_reminders(app, on);
+                        let st = app.state::<AppState>();
+                        let core = st.0.lock().unwrap();
+                        commit(app, &core, &app.state::<Db>());
+                    }
+                    "review" => routine::open_review(app),
                     id if id.starts_with("timer:") || id.starts_with("peek:") => {
                         let (key, value) = id.split_once(':').unwrap();
                         let group = if key == "timer" { &mode_items } else { &peek_items };
@@ -353,8 +494,9 @@ pub fn run() {
                         }
                         commands::save_setting(app, if key == "timer" { "timer" } else { "peek_min" }, value);
                     }
+                    id if id.starts_with("sound:") => sound::open(app, &id["sound:".len()..]),
+                    "sound-home" => sound::open_url(app, sound::HOME_URL),
                     "home" => show_home(app),
-                    "sound" => sound::show(app),
                     "quit" => {
                         save_now(app);
                         app.exit(0);
@@ -376,6 +518,9 @@ pub fn run() {
             focus::start_tracking(app.handle().clone());
             start_hover_tracking(app.handle().clone());
             update::start(app.handle().clone());
+            reminders::start(app.handle().clone());
+            #[cfg(debug_assertions)]
+            dev_open(app.handle().clone());
 
             // Keep the saved timer fresh in case the app is killed without "Sair".
             let handle = app.handle().clone();
@@ -390,14 +535,24 @@ pub fn run() {
             let st = handle.state::<AppState>();
             let core = st.0.lock().unwrap();
             commit(handle, &core, &handle.state::<Db>());
-            let view = state_view(&core, &handle.state::<Db>());
             drop(core);
-            if !resumed {
-                // Show the box on launch so it's obvious the app is running.
-                open_box(handle, "intent", view);
+            // Launch shows the splash card in the box window (see claim_splash), so it's obvious
+            // the app opened. With a task waiting, the card then goes down to the bar: keep the
+            // bar hidden until it arrives.
+            if resumed && let Some(bar) = handle.get_webview_window("bar") {
+                let _ = bar.hide();
             }
+            launch_fallback(handle.clone());
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("erro ao iniciar o Focora");
+        .build(tauri::generate_context!())
+        .expect("erro ao iniciar o Focora")
+        .run(|app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = event {
+                on_reopen(app);
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = (app, event);
+        });
 }

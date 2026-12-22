@@ -24,10 +24,23 @@ serde_json = "1"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-updater = "2"
 rusqlite = { version = "0.41.1", features = ["bundled"] }
+tauri-plugin-opener = "2"
+tauri-plugin-notification = "2"
+# Local calendar days for the routine ("today" is the person's day, not UTC).
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+# Tells the Microsoft Store copy (an MSIX package) apart from the one installed from the site.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_Packaging_Appx"] }
+
+# One copy at a time: clicking the icon again goes to the running app.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+tauri-plugin-single-instance = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSResponder", "NSRunningApplication", "NSWindow", "NSWorkspace", "libc"] }
+objc2-foundation = "0.3"
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

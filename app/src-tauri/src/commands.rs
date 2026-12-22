@@ -6,16 +6,21 @@
 //! is a look at the day on request; starting anything from it goes through the box.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 use crate::db::{DaySummary, Db, PlanItem, Thought};
 use crate::focus;
+use crate::routine::{self, PlanView};
 use crate::sound;
 use crate::state::{Core, Kind, REFS_GOAL, Snapshot, StateView, Step, Task, TaskView, Tutorial};
 
 pub struct AppState(pub Mutex<Core>);
+
+/// True from launch until the box page claims the splash (or the fallback gives up on it).
+pub struct LaunchSplash(pub AtomicBool);
 
 /// The painted parts of the bar window (bar and mascot), in CSS px. Everything else lets clicks through.
 #[derive(Default)]
@@ -29,22 +34,33 @@ impl BarSolid {
     }
 }
 
-type Res<T = ()> = Result<T, String>;
+pub(crate) type Res<T = ()> = Result<T, String>;
+
+/// What the box needs besides the mode: the task to start (from "Pra hoje" or the routine),
+/// its usual first step, or the data of a conversation (adjusting a routine item).
+#[derive(Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxExtra {
+    pub title: Option<String>,
+    pub plan_id: Option<i64>,
+    pub routine_id: Option<i64>,
+    pub step: Option<String>,
+    pub data: Option<serde_json::Value>,
+}
 
 #[derive(Clone, Serialize)]
 struct BoxMode {
     mode: String,
     state: StateView,
-    /// Title to start with, when the box opens for an item from the "pra hoje" list.
-    title: Option<String>,
-    plan_id: Option<i64>,
+    #[serde(flatten)]
+    extra: BoxExtra,
 }
 
 #[derive(Serialize)]
 pub struct Overview {
     day: DaySummary,
-    plan: Vec<PlanItem>,
     thoughts: Vec<Thought>,
+    plan: PlanView,
 }
 
 pub fn state_view(core: &Core, db: &Db) -> StateView {
@@ -67,19 +83,82 @@ pub fn commit(app: &AppHandle, core: &Core, db: &Db) {
 }
 
 pub fn open_box(app: &AppHandle, mode: &str, state: StateView) {
-    open_box_with(app, mode, state, None, None);
+    open_box_extra(app, mode, state, BoxExtra::default());
 }
 
-fn open_box_with(app: &AppHandle, mode: &str, state: StateView, title: Option<String>, plan_id: Option<i64>) {
+pub fn open_box_extra(app: &AppHandle, mode: &str, state: StateView, extra: BoxExtra) {
     focus::remember_frontmost();
     // The bar listens too, so the mascot can react.
-    let _ = app.emit("box-mode", BoxMode { mode: mode.to_string(), state, title, plan_id });
+    let _ = app.emit("box-mode", BoxMode { mode: mode.to_string(), state, extra });
+    show_entry(app);
+}
+
+fn show_entry(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("entry") {
         let _ = w.center();
         let _ = w.show();
         focus::activate_self();
         let _ = w.set_focus();
     }
+}
+
+/// The launch card (680×425 in splash.ts) plus room for its shadow: bigger than the box, so
+/// the box window grows for the launch and goes back to ENTRY_W × ENTRY_H afterwards.
+const SPLASH_W: f64 = 776.0;
+const SPLASH_H: f64 = 536.0;
+
+fn size_entry(app: &AppHandle, width: f64, height: f64) {
+    if let Some(w) = app.get_webview_window("entry") {
+        let win = w.clone();
+        let _ = w.run_on_main_thread(move || focus::resize_centered(&win, width, height));
+    }
+}
+
+/// The splash size, made smaller on a screen that can't fit it (the card shrinks to match).
+fn splash_size(app: &AppHandle) -> (f64, f64) {
+    let monitor = app.get_webview_window("entry").and_then(|w| w.current_monitor().ok().flatten());
+    match monitor.or_else(|| app.primary_monitor().ok().flatten()) {
+        Some(m) => {
+            let (area, scale) = (m.work_area(), m.scale_factor());
+            (SPLASH_W.min(area.size.width as f64 / scale), SPLASH_H.min(area.size.height as f64 / scale))
+        }
+        None => (SPLASH_W, SPLASH_H),
+    }
+}
+
+/// The launch screen. The box page asks for it once loaded, so the window only appears
+/// with something in it. Answers where the card goes next: into the box, or down to the bar
+/// when a task is waiting. `None` after the first time.
+#[tauri::command]
+pub fn claim_splash(app: AppHandle, splash: State<LaunchSplash>, st: State<AppState>) -> Option<&'static str> {
+    if !splash.0.swap(false, Ordering::Relaxed) {
+        return None;
+    }
+    let has_task = st.0.lock().unwrap().task.is_some();
+    focus::remember_frontmost();
+    let (width, height) = splash_size(&app);
+    size_entry(&app, width, height);
+    show_entry(&app);
+    Some(if has_task { "bar" } else { "box" })
+}
+
+/// The launch card has faded out over the box: the window goes back to the box's size.
+#[tauri::command]
+pub fn splash_fit(app: AppHandle) {
+    size_entry(&app, crate::ENTRY_W, crate::ENTRY_H);
+}
+
+/// The card reached the bar: the bar appears and the box steps aside.
+#[tauri::command]
+pub fn splash_done(app: AppHandle, st: State<AppState>) {
+    if st.0.lock().unwrap().task.is_some() {
+        if let Some(bar) = app.get_webview_window("bar") {
+            let _ = bar.show();
+        }
+        let _ = app.emit_to("bar", "arrive", ());
+    }
+    close_box(&app);
+    size_entry(&app, crate::ENTRY_W, crate::ENTRY_H);
 }
 
 pub fn close_box(app: &AppHandle) {
@@ -185,6 +264,7 @@ pub fn start_task(
     steps: Vec<String>,
     watch_until: Option<String>,
     plan_id: Option<i64>,
+    routine_id: Option<i64>,
 ) -> Res {
     let title = clean(title).ok_or("Escreva a tarefa.")?;
     let mut queue: Vec<String> = steps.into_iter().filter_map(clean).collect();
@@ -217,6 +297,7 @@ pub fn start_task(
         elapsed_ms: 0,
         running_since: None,
         paused: false,
+        routine_id,
     };
     begin(&db, &mut task, step);
     task.resume();
@@ -364,6 +445,7 @@ pub fn finish_task(app: AppHandle, st: State<AppState>, db: State<Db>) -> Option
     let view = task.view();
     db.end_session(task.session_id, "concluida", view.elapsed_ms);
     db.event(Some(task.session_id), "tarefa_concluida", Some(&task.title));
+    routine::after_finish(&db, &task);
     commit(&app, &core, &db);
     Some(view)
 }
@@ -482,14 +564,17 @@ pub fn hide_home_window(app: AppHandle) {
 /// `from`/`to` are the local day bounds, computed by the window.
 #[tauri::command]
 pub fn overview(db: State<Db>, from: u64, to: u64) -> Overview {
-    Overview { day: db.day(from, to), plan: db.open_plan(), thoughts: db.open_thoughts() }
+    Overview { day: db.day(from, to), thoughts: db.open_thoughts(), plan: routine::plan_view(&db) }
 }
 
+/// A task with a day (today when none is given).
 #[tauri::command]
-pub fn add_plan(app: AppHandle, st: State<AppState>, db: State<Db>, text: String) -> Res<PlanItem> {
-    let text = clean(text).ok_or("Escreva o que é pra hoje.")?;
+pub fn add_plan(app: AppHandle, st: State<AppState>, db: State<Db>, text: String, day: Option<String>) -> Res<PlanItem> {
+    let text = clean(text).ok_or("Faltou dizer o quê.")?;
+    let today = routine::ymd(routine::today());
+    let day = day.filter(|d| d.len() == 10 && *d >= today).unwrap_or(today);
     let core = st.0.lock().unwrap();
-    let item = db.add_plan(&text);
+    let item = db.add_plan(&text, &day);
     db.event(core.task.as_ref().map(|t| t.session_id), "plano_adicionado", Some(&text));
     commit(&app, &core, &db);
     Ok(item)
@@ -504,16 +589,17 @@ pub fn remove_plan(app: AppHandle, st: State<AppState>, db: State<Db>, id: i64) 
     commit(&app, &core, &db);
 }
 
-/// "Começar" on a "pra hoje" item. The item leaves the list only once the task really starts.
+/// "Começar" on a task of the list. It leaves the list only once the task really starts.
 #[tauri::command]
 pub fn start_plan(app: AppHandle, st: State<AppState>, db: State<Db>, id: i64) {
-    let Some(text) = db.plan_text(id) else { return };
+    let Some(item) = db.plan_item(id) else { return };
     let core = st.0.lock().unwrap();
     // Mid-task, the current one has to be parked or dropped first.
     let mode = if core.task.is_some() { "planSwitch" } else { "plan" };
     let view = state_view(&core, &db);
     drop(core);
-    open_box_with(&app, mode, view, Some(text), Some(id));
+    let extra = BoxExtra { title: Some(item.text), plan_id: Some(id), step: item.first_step, ..Default::default() };
+    open_box_extra(&app, mode, view, extra);
 }
 
 /// "Começar algo" from the overview when nothing is running.
@@ -533,16 +619,16 @@ pub fn new_task(app: AppHandle, st: State<AppState>, db: State<Db>) {
 pub fn thought_to_plan(app: AppHandle, st: State<AppState>, db: State<Db>, id: i64) {
     let core = st.0.lock().unwrap();
     if let Some(text) = db.resolve_thought(id, "virou_tarefa") {
-        db.add_plan(&text);
+        db.add_plan(&text, &routine::ymd(routine::today()));
         db.event(core.task.as_ref().map(|t| t.session_id), "pensamento_pra_hoje", Some(&text));
     }
     commit(&app, &core, &db);
 }
 
-/// "Sons" from the overview. Async so the window can be built off the main thread.
+/// "Sons" from the overview: myNoise in the browser.
 #[tauri::command]
-pub async fn open_sounds(app: AppHandle) {
-    sound::show(&app);
+pub fn open_sounds(app: AppHandle) {
+    sound::open_last(&app);
 }
 
 #[tauri::command]
