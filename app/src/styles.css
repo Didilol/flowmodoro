@@ -172,6 +172,8 @@ button { cursor: pointer; }
 .mascot {
   --m-fill: #5dbab0; --m-edge: rgb(0 0 0 / 0.25); --m-ink: #17201f; --m-leaf: #8fd18a;
   --m-cheek: rgb(243 154 138 / 0.55); --m-phones: #e3b24c;
+  --mw: 56px; /* the body's width; everything else follows from it */
+  width: var(--mw);
   cursor: pointer;
 }
 .mascot svg { display: block; width: 100%; height: auto; overflow: visible; }
@@ -201,15 +203,33 @@ button { cursor: pointer; }
 .m-inhale .m-eyes, .m-exhale .m-eyes { transform: scaleY(0.12); }
 
 /* on the bar: the body hides behind it, the paws rest on its top edge */
-.bar-wrap > .mascot { position: absolute; left: 22px; bottom: calc(100% - 8px); width: 56px; }
+.bar-wrap > .mascot { position: absolute; left: 22px; bottom: calc(100% - 8px); }
 :is(.bar-wrap, .dial-wrap) > .mascot .m-body { position: relative; z-index: 0; }
 :is(.bar-wrap, .dial-wrap) > .mascot .m-paws { position: absolute; left: 0; bottom: 3px; z-index: 2; }
 /* on the minimal timer: same pose, a bit smaller, centered on the circle */
-.dial-wrap > .mascot { position: absolute; left: 7px; bottom: calc(100% - 7px); width: 50px; }
+.dial-wrap > .mascot { --mw: 50px; position: absolute; left: 7px; bottom: calc(100% - 7px); }
 
 /* in the box, after finishing a task */
 .done-head { display: flex; align-items: center; gap: 14px; }
-.done-head .mascot { width: 64px; flex: none; }
+.done-head .mascot { --mw: 64px; flex: none; }
+
+/* The After Effects mascot: a 512 × 512 comp, body 300 px wide around x = 256, the bar's
+   top edge at y = 384 (MASCOTE-ANIMACAO.md). The root stays the body's box (what's
+   clickable), from 8/56 of its width below the bar's edge upwards; the comp is 12/7 of
+   that width and hangs around it. On the bar, the drawing sits behind the bar and the
+   ".patas" layer in front of it. */
+.mascot.m-lottie { position: relative; aspect-ratio: 56 / 60; }
+:is(.bar-wrap, .dial-wrap) > .mascot.m-lottie { position: absolute; }
+.m-stage {
+  position: absolute; aspect-ratio: 1; pointer-events: none;
+  width: calc(var(--mw) * 12 / 7); left: calc(var(--mw) * -5 / 14); bottom: calc(var(--mw) * -2 / 7);
+}
+.m-stage > div { position: absolute; inset: 0; }
+.mascot .m-stage svg { width: 100%; height: 100%; overflow: hidden; }
+:is(.bar-wrap, .dial-wrap) > .mascot .m-back { z-index: 0; }
+:is(.bar-wrap, .dial-wrap) > .mascot .m-front { z-index: 2; }
+/* the arms of "terminar" reach out past the body */
+.done-head .mascot.m-lottie { margin-inline: 10px 6px; }
 
 @keyframes m-hop {
   0% { transform: none; }
