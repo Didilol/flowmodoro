@@ -362,8 +362,8 @@ const BODY = `
     <path d="M33 7 A7 7 0 0 1 41 -1 A7 7 0 0 1 33 7 Z" fill="var(--m-leaf)" />
     <path d="M31 7 A6 6 0 0 0 24.5 0.5 A6 6 0 0 0 31 7 Z" fill="var(--m-leaf)" />
   </g>
-  <path class="m-shape" d="M6 60 V32 C6 15 18 6 32 6 C46 6 58 15 58 32 V60 Z" fill="var(--m-fill)" />
-  <ellipse cx="32" cy="52" rx="17" ry="12" fill="#fff" opacity="0.14" />
+  <path class="m-shape" d="M6 52 V32 C6 15 18 6 32 6 C46 6 58 15 58 32 V52 C58 62.7 6 62.7 6 52 Z" fill="var(--m-fill)" />
+  <ellipse cx="32" cy="48" rx="17" ry="10" fill="#fff" opacity="0.14" />
   <g class="m-phones">
     <path d="M9 31 C9 9 55 9 55 31" fill="none" stroke="var(--m-phones)" stroke-width="3.4" stroke-linecap="round" />
     <rect x="3.5" y="25" width="8" height="13" rx="4" fill="var(--m-phones)" />

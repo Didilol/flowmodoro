@@ -48,7 +48,7 @@ const SCENE_SVG = `<svg class="sp-scene" viewBox="0 0 ${CARD_W} ${CARD_H}" aria-
   <g clip-path="url(#sp-behind)">
     <g transform="${MASCOT}">
       <g class="sp-rise">
-        <path fill="#5DBAB0" d="M40 176 C40 94 62 64 100 64 C138 64 160 94 160 176 Z"/>
+        <path fill="#5DBAB0" d="M40.144 164.8 C42.1 91.252 63.784 64 100 64 C136.216 64 157.9 91.252 159.856 164.8 C159.856 188.4 40.144 188.4 40.144 164.8 Z"/>
         <path class="sp-leaf right" fill="#8FD18A" d="M102 70 A18 18 0 0 1 124 48 A18 18 0 0 1 102 70 Z"/>
         <path class="sp-leaf left" fill="#8FD18A" d="M98 70 A15 15 0 0 0 79 51 A15 15 0 0 0 98 70 Z"/>
         <ellipse cx="68" cy="130" rx="8" ry="5" fill="#F39A8A"/>
